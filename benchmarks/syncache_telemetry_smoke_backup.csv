@@ -1,0 +1,5 @@
+timestamp,session_id,route_taken,max_cosine_sim,router_score,history_ms,rewrite_ms,embed_ms,search_ms,route_ms,synth_ms,oracle_ms,total_ms,raw_prompt,standalone_query
+"2026-11-24T12:42:46.909567647Z","smoke-1","ORACLE_MISS",0.0000,-1,1,0,66,2,0,0,71953,72032,"Who invented the World Wide Web and in what year?","Who invented the World Wide Web and in what year?"
+"2026-11-24T12:43:01.032921470Z","smoke-1","EXACT_HIT",0.9670,-1,6,0,9,1,0,0,0,19,"Who invented the World Wide Web and in what year?","Who invented the World Wide Web and in what year?"
+"2026-11-24T12:43:14.918490542Z","smoke-1","EDGE_SYNTH",0.9206,8,0,0,10,1,25,206,0,247,"Can you tell me what year the web was invented?","Can you tell me what year the web was invented?"
+"2026-11-24T12:43:43.733616951Z","smoke-1","ORACLE_MISS",0.5262,-1,0,220,9,1,0,0,20309,20544,"Where was he working when he built it?","Where was **Tim Berners-Lee** working when he built it?"
