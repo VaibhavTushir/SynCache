@@ -1,18 +1,19 @@
 package org.vaibhav.syncache.service.llm;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClient;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 @Service("oracleLlmClient")
 public class GeminiOracleClient implements LlmClient {
@@ -66,34 +67,60 @@ public class GeminiOracleClient implements LlmClient {
                 .retrieve()
                 .body(GeminiResponse.class));
 
-        if (response == null
-                || response.candidates() == null
-                || response.candidates().isEmpty()
-                || response.candidates().getFirst().content() == null
-                || response.candidates().getFirst().content().parts() == null
-                || response.candidates().getFirst().content().parts().isEmpty()
-                || response.candidates().getFirst().content().parts().getFirst().text() == null) {
-            throw new RuntimeException("Empty response from Gemini Oracle model: " + request.model());
+        return extractAnswerText(response, request.model());
+    }
+
+    String extractAnswerText(GeminiResponse response, String model) {
+        if (response == null || response.candidates() == null || response.candidates().isEmpty()) {
+            throw new RuntimeException("Empty response from Gemini Oracle model: " + model);
         }
 
-        return response.candidates().getFirst().content().parts().getFirst().text().trim();
+        Candidate candidate = response.candidates().getFirst();
+        if (candidate.finishReason() != null && !"STOP".equalsIgnoreCase(candidate.finishReason())) {
+            log.warn("[ORACLE] Gemini model '{}' finished with non-STOP finishReason={}", model, candidate.finishReason());
+        }
+
+        if (candidate.content() == null
+                || candidate.content().parts() == null
+                || candidate.content().parts().isEmpty()) {
+            throw new RuntimeException("Empty response from Gemini Oracle model: " + model);
+        }
+
+        String assembled = candidate.content().parts().stream()
+                .filter(p -> p != null && !Boolean.TRUE.equals(p.thought()) && p.text() != null)
+                .map(Part::text)
+                .collect(Collectors.joining())
+                .trim();
+
+        if (assembled.isEmpty()) {
+            throw new RuntimeException("Empty response from Gemini Oracle model: " + model);
+        }
+        return assembled;
     }
 
     private <T> T executeWithRetry(Supplier<T> requestCall) {
-        long backoffMs = INITIAL_BACKOFF_MS;
+        return executeWithRetry(requestCall, INITIAL_BACKOFF_MS);
+    }
+
+    <T> T executeWithRetry(Supplier<T> requestCall, long initialBackoffMs) {
+        long backoffMs = initialBackoffMs;
 
         for (int attempt = 1; attempt < MAX_RETRY_ATTEMPTS; attempt++) {
             try {
                 return requestCall.get();
-            } catch (HttpServerErrorException.ServiceUnavailable
-                     | HttpClientErrorException.TooManyRequests ex) {
+            } catch (HttpStatusCodeException ex) {
+                if (!isRetryableStatus(ex.getStatusCode().value())) {
+                    throw ex;
+                }
                 log.warn("[ORACLE] Transient {} on attempt {}/{}; retrying in {} ms",
                         ex.getStatusCode(), attempt, MAX_RETRY_ATTEMPTS, backoffMs);
-                try {
-                    Thread.sleep(backoffMs);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    throw ex;
+                if (backoffMs > 0) {
+                    try {
+                        Thread.sleep(backoffMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw ex;
+                    }
                 }
                 backoffMs *= 2;
             }
@@ -101,15 +128,27 @@ public class GeminiOracleClient implements LlmClient {
         return requestCall.get();
     }
 
-    private record GeminiResponse(List<Candidate> candidates) {
+    private static boolean isRetryableStatus(int statusCode) {
+        return statusCode == 429
+                || statusCode == 500
+                || statusCode == 502
+                || statusCode == 503
+                || statusCode == 504;
     }
 
-    private record Candidate(Content content) {
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record GeminiResponse(List<Candidate> candidates) {
     }
 
-    private record Content(List<Part> parts) {
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Candidate(Content content, String finishReason) {
     }
 
-    private record Part(String text) {
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Content(List<Part> parts) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Part(String text, Boolean thought) {
     }
 }
