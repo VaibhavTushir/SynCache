@@ -1,6 +1,7 @@
 package org.vaibhav.syncache.service.readpath;
 
 import org.springframework.stereotype.Service;
+import org.vaibhav.syncache.config.SynCacheProperties;
 import org.vaibhav.syncache.model.ChatTurn;
 import redis.clients.jedis.JedisPooled;
 import tools.jackson.databind.json.JsonMapper;
@@ -11,19 +12,20 @@ import java.util.List;
 public class SessionHistoryService {
 
     private static final String HISTORY_PREFIX = "session:history:";
-    private static final int DEFAULT_WINDOW_SIZE = 3;
 
     private final JedisPooled jedis;
     private final JsonMapper jsonMapper;
+    private final SynCacheProperties properties;
 
-    public SessionHistoryService(JedisPooled jedis, JsonMapper jsonMapper) {
+    public SessionHistoryService(JedisPooled jedis, JsonMapper jsonMapper, SynCacheProperties properties) {
         this.jedis = jedis;
         this.jsonMapper = jsonMapper;
+        this.properties = properties;
     }
 
     // Non-destructive sliding window for LLM prompts (Rewriter, Router, Synthesizer, Oracle)
     public List<String> getRecentContext(String sessionId) {
-        return getRecentTurns(sessionId, DEFAULT_WINDOW_SIZE).stream()
+        return getRecentTurns(sessionId, properties.getHistory().getWindowSize()).stream()
                 .map(ChatTurn::toPromptLine)
                 .toList();
     }

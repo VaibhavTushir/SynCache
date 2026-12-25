@@ -3,6 +3,7 @@ package org.vaibhav.syncache.service.readpath;
 import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Service;
 import org.vaibhav.syncache.config.RedisSchemaService;
+import org.vaibhav.syncache.config.SynCacheProperties;
 import org.vaibhav.syncache.model.SearchHit;
 import redis.clients.jedis.JedisPooled;
 import redis.clients.jedis.search.Document;
@@ -16,25 +17,28 @@ import java.util.*;
 @Service
 public class HybridSearchService {
 
-    private static final int RRF_K = 60;
-    private static final int CANDIDATE_POOL = 10;
     private final JedisPooled jedis;
+    private final SynCacheProperties properties;
 
-    public HybridSearchService(JedisPooled jedis) {
+    public HybridSearchService(JedisPooled jedis, SynCacheProperties properties) {
         this.jedis = jedis;
+        this.properties = properties;
     }
 
     public List<SearchHit> search(String standaloneQuery, float[] queryVector, int topK) {
-        List<Document> denseDocs = runDenseHNSW(queryVector, CANDIDATE_POOL);
-        List<Document> sparseDocs = runSparseBm25(standaloneQuery, CANDIDATE_POOL);
+        int candidatePool = properties.getSearch().getCandidatePool();
+        int rrfK = properties.getSearch().getRrfK();
 
-        Map<String, SearchHit> fused = createFused(denseDocs);
+        List<Document> denseDocs = runDenseHNSW(queryVector, candidatePool);
+        List<Document> sparseDocs = runSparseBm25(standaloneQuery, candidatePool);
+
+        Map<String, SearchHit> fused = createFused(denseDocs, rrfK);
 
         // 2. Fuse BM25 sparse hits via RRF
         for (int i = 0; i < sparseDocs.size(); i++) {
             Document doc = sparseDocs.get(i);
             String id = doc.getId();
-            double rrfAdd = 1.0 / (RRF_K + (i + 1));
+            double rrfAdd = 1.0 / (rrfK + (i + 1));
 
             fused.compute(id, (k, existing) -> {
                 if (existing != null) {
@@ -62,7 +66,7 @@ public class HybridSearchService {
                 .toList();
     }
 
-    private @NonNull Map<String, SearchHit> createFused(List<Document> denseDocs) {
+    private @NonNull Map<String, SearchHit> createFused(List<Document> denseDocs, int rrfK) {
         Map<String, SearchHit> fused = new HashMap<>();
 
         // 1. Score HNSW dense hits (Cosine similarity = 1.0 - cosine_distance)
@@ -71,7 +75,7 @@ public class HybridSearchService {
             String id = doc.getId();
             double distance = parseDoubleSafe(doc.getString("vector_distance"));
             double similarity = Math.max(0.0, 1.0 - distance);
-            double rrf = 1.0 / (RRF_K + (i + 1));
+            double rrf = 1.0 / (rrfK + (i + 1));
 
             fused.put(id, new SearchHit(
                     id,

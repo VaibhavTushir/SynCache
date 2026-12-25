@@ -3,6 +3,7 @@ package org.vaibhav.syncache.service;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.vaibhav.syncache.config.SynCacheProperties;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -19,13 +20,17 @@ import java.util.concurrent.locks.ReentrantLock;
 public class TelemetryLogger {
 
     private static final Logger log = LoggerFactory.getLogger(TelemetryLogger.class);
-    private static final Path CSV_PATH = Path.of("benchmarks", "syncache_telemetry.csv");
     private static final String HEADER =
             "timestamp,session_id,route_taken,max_cosine_sim,router_score," +
                     "history_ms,rewrite_ms,embed_ms,search_ms,route_ms,synth_ms,oracle_ms,total_ms," +
                     "raw_prompt,standalone_query";
 
     private final ReentrantLock fileLock = new ReentrantLock();
+    private final SynCacheProperties properties;
+
+    public TelemetryLogger(SynCacheProperties properties) {
+        this.properties = properties;
+    }
 
     public void record(
             String sessionId,
@@ -37,14 +42,18 @@ public class TelemetryLogger {
             Map<String, Long> stepMs,
             long totalMs
     ) {
+        if (!properties.getTelemetry().isEnabled()) {
+            return;
+        }
+        Path csvPath = Path.of(properties.getTelemetry().getCsvPath());
         fileLock.lock();
         try {
-            if (CSV_PATH.getParent() != null) {
-                Files.createDirectories(CSV_PATH.getParent());
+            if (csvPath.getParent() != null) {
+                Files.createDirectories(csvPath.getParent());
             }
-            boolean needsHeader = !Files.exists(CSV_PATH) || Files.size(CSV_PATH) == 0;
+            boolean needsHeader = !Files.exists(csvPath) || Files.size(csvPath) == 0;
             try (BufferedWriter writer = Files.newBufferedWriter(
-                    CSV_PATH,
+                    csvPath,
                     StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.APPEND

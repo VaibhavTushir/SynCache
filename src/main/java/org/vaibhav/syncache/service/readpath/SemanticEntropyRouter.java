@@ -2,6 +2,7 @@ package org.vaibhav.syncache.service.readpath;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.vaibhav.syncache.config.SynCacheProperties;
 import org.vaibhav.syncache.model.SearchHit;
 import org.vaibhav.syncache.service.llm.LlmClient;
 import org.vaibhav.syncache.service.llm.LlmRequest;
@@ -14,13 +15,16 @@ public class SemanticEntropyRouter {
 
     private final LlmClient edgeLlmClient;
     private final String evaluatorModel;
+    private final SynCacheProperties properties;
 
     public SemanticEntropyRouter(
             LlmClient edgeLlmClient,
-            @Value("${syncache.models.evaluator}") String evaluatorModel
+            @Value("${syncache.models.evaluator}") String evaluatorModel,
+            SynCacheProperties properties
     ) {
         this.edgeLlmClient = edgeLlmClient;
         this.evaluatorModel = evaluatorModel;
+        this.properties = properties;
     }
 
     public int evaluateSufficiency(String rawPrompt, List<String> history, List<SearchHit> retrievedFacts) {
@@ -56,7 +60,7 @@ public class SemanticEntropyRouter {
                 systemPrompt,
                 userPrompt,
                 0.0, // Deterministic greedy decode
-                1,   // Hardware constraint: num_predict = 1 (prefill-locked)
+                properties.getRouting().getMaxTokens(),   // Hardware constraint: num_predict = 1 (prefill-locked)
                 false
         );
 

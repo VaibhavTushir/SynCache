@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.vaibhav.syncache.config.SynCacheProperties;
 import org.vaibhav.syncache.model.ChatTurn;
 import org.vaibhav.syncache.model.GatewayResponse;
 import org.vaibhav.syncache.model.QueryRequest;
@@ -21,11 +22,6 @@ public class SynCacheOrchestrator {
 
     private static final Logger log = LoggerFactory.getLogger(SynCacheOrchestrator.class);
 
-    private static final double DIRECT_HIT_THRESHOLD = 0.96;
-    private static final double NEAR_MISS_THRESHOLD = 0.75;
-    private static final int SUFFICIENCY_PASS_SCORE = 8;
-    private static final int TOP_K = 4;
-
     private final SessionHistoryService sessionHistoryService;
     private final AnaphoraRewriterService anaphoraRewriterService;
     private final EmbeddingClient embeddingClient;
@@ -35,6 +31,7 @@ public class SynCacheOrchestrator {
     private final LlmClient llmClient;
     private final AsyncLibrarianWorker librarianWorker;
     private final TelemetryLogger telemetryLogger;
+    private final SynCacheProperties properties;
     private final String oracleModel;
 
     public SynCacheOrchestrator(
@@ -47,6 +44,7 @@ public class SynCacheOrchestrator {
             LlmClient llmClient,
             AsyncLibrarianWorker librarianWorker,
             TelemetryLogger telemetryLogger,
+            SynCacheProperties properties,
             @Value("${syncache.models.oracle}") String oracleModel
     ) {
         this.sessionHistoryService = sessionHistoryService;
@@ -58,6 +56,7 @@ public class SynCacheOrchestrator {
         this.llmClient = llmClient;
         this.librarianWorker = librarianWorker;
         this.telemetryLogger = telemetryLogger;
+        this.properties = properties;
         this.oracleModel = oracleModel;
     }
 
@@ -102,8 +101,9 @@ public class SynCacheOrchestrator {
         log.info("[STEP 3][EMBED] generated {}-dim vector ({} ms)", queryVector.length, embedMs);
 
         // Step 4: Hybrid HNSW + BM25 search fused with RRF
+        int topK = properties.getSearch().getTopK();
         long t3 = System.nanoTime();
-        List<SearchHit> hits = hybridSearchService.search(standaloneQuery, queryVector, TOP_K);
+        List<SearchHit> hits = hybridSearchService.search(standaloneQuery, queryVector, topK);
         long searchMs = elapsedMs(t3);
         stepMs.put("search", searchMs);
 
@@ -127,20 +127,24 @@ public class SynCacheOrchestrator {
         String finalAnswer;
         boolean invokedOracle = false;
 
-        if (maxCosineSim > DIRECT_HIT_THRESHOLD && bestCosineHit != null) {
+        double directHitThreshold = properties.getRouting().getDirectHitThreshold();
+        double nearMissThreshold = properties.getRouting().getNearMissThreshold();
+        int sufficiencyPassScore = properties.getRouting().getSufficiencyPassScore();
+
+        if (maxCosineSim > directHitThreshold && bestCosineHit != null) {
             routeTaken = "EXACT_HIT";
             finalAnswer = bestCosineHit.cachedResponse();
             log.info("[STEP 5][ROUTE] maxCosineSim ({}) > {} -> DIRECT SERVE from key {}",
-                    String.format(Locale.US, "%.4f", maxCosineSim), DIRECT_HIT_THRESHOLD, bestCosineHit.id());
+                    String.format(Locale.US, "%.4f", maxCosineSim), directHitThreshold, bestCosineHit.id());
 
-        } else if (maxCosineSim >= NEAR_MISS_THRESHOLD && !hits.isEmpty()) {
+        } else if (maxCosineSim >= nearMissThreshold && !hits.isEmpty()) {
             long t4 = System.nanoTime();
             routerScore = semanticEntropyRouter.evaluateSufficiency(rawPrompt, recentHistory, hits);
             long routeMs = elapsedMs(t4);
             stepMs.put("route", routeMs);
             log.info("[STEP 5][ENTROPY_ROUTER] 1-token sufficiency score = {}/9 ({} ms)", routerScore, routeMs);
 
-            if (routerScore >= SUFFICIENCY_PASS_SCORE) {
+            if (routerScore >= sufficiencyPassScore) {
                 routeTaken = "EDGE_SYNTH";
                 long t5 = System.nanoTime();
                 finalAnswer = edgeSynthesizerService.synthesize(rawPrompt, recentHistory, hits);
@@ -155,7 +159,7 @@ public class SynCacheOrchestrator {
                 long oracleMs = elapsedMs(t6);
                 stepMs.put("oracle", oracleMs);
                 log.info("[STEP 6][ORACLE_FAILOVER] routerScore {} < {} -> called {} ({} ms)",
-                        routerScore, SUFFICIENCY_PASS_SCORE, oracleModel, oracleMs);
+                        routerScore, sufficiencyPassScore, oracleModel, oracleMs);
             }
 
         } else {
@@ -166,7 +170,7 @@ public class SynCacheOrchestrator {
             long oracleMs = elapsedMs(t6);
             stepMs.put("oracle", oracleMs);
             log.info("[STEP 5-6][ORACLE_MISS] maxCosineSim ({}) < {} -> called {} ({} ms)",
-                    String.format(Locale.US, "%.4f", maxCosineSim), NEAR_MISS_THRESHOLD, oracleModel, oracleMs);
+                    String.format(Locale.US, "%.4f", maxCosineSim), nearMissThreshold, oracleModel, oracleMs);
         }
 
         // Step 7: Persist turn to Redis history + async Librarian enqueue if Oracle answered

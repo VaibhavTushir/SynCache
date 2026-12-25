@@ -12,7 +12,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1")
-public class    QueryController {
+public class QueryController {
 
     private final SynCacheOrchestrator orchestrator;
     private final SessionHistoryService sessionHistoryService;

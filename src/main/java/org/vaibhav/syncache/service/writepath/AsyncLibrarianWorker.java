@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.vaibhav.syncache.config.RedisSchemaService;
+import org.vaibhav.syncache.config.SynCacheProperties;
 import org.vaibhav.syncache.model.CacheProposition;
 import org.vaibhav.syncache.model.LibrarianTask;
 import org.vaibhav.syncache.service.embedding.EmbeddingClient;
@@ -33,13 +34,12 @@ public class AsyncLibrarianWorker {
     private static final Logger log = LoggerFactory.getLogger(AsyncLibrarianWorker.class);
     private static final String QUEUE_KEY = "queue:librarian";
     private static final String CACHE_KEY_PREFIX = "cache:";
-    private static final double EXACT_DEDUP_THRESHOLD = 0.98;
-    private static final double MERGE_THRESHOLD = 0.95;
 
     private final JedisPooled jedis;
     private final LlmClient llmClient;
     private final EmbeddingClient embeddingClient;
     private final JsonMapper jsonMapper;
+    private final SynCacheProperties properties;
     private final String librarianModel;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -50,12 +50,14 @@ public class AsyncLibrarianWorker {
             LlmClient llmClient,
             EmbeddingClient embeddingClient,
             JsonMapper jsonMapper,
+            SynCacheProperties properties,
             @Value("${syncache.models.librarian}") String librarianModel
     ) {
         this.jedis = jedis;
         this.llmClient = llmClient;
         this.embeddingClient = embeddingClient;
         this.jsonMapper = jsonMapper;
+        this.properties = properties;
         this.librarianModel = librarianModel;
     }
 
@@ -128,6 +130,9 @@ public class AsyncLibrarianWorker {
         int merged = 0;
         int deduped = 0;
 
+        double exactDedupThreshold = properties.getLibrarian().getExactDedupThreshold();
+        double mergeThreshold = properties.getLibrarian().getMergeThreshold();
+
         for (ExtractedProposition prop : propositions) {
             if (prop.standaloneQuery() == null || prop.standaloneQuery().isBlank()
                     || prop.cachedResponse() == null || prop.cachedResponse().isBlank()) {
@@ -135,16 +140,16 @@ public class AsyncLibrarianWorker {
             }
 
             float[] vector = embeddingClient.embed(prop.standaloneQuery());
-            NearDuplicate match = findNearestMatch(vector);
+            NearDuplicate match = findNearestMatch(vector, mergeThreshold);
 
-            if (match != null && match.similarity() >= EXACT_DEDUP_THRESHOLD) {
-                // Tier 1 (>= 0.98): Pure duplicate -> 0ms LFU increment only
+            if (match != null && match.similarity() >= exactDedupThreshold) {
+                // Tier 1 (>= exactDedupThreshold): Pure duplicate -> 0ms LFU increment only
                 jedis.jsonNumIncrBy(match.key(), new Path2("$.lfu_count"), 1);
                 deduped++;
-                log.info("[LIBRARIAN][DEDUP-LFU] cos={} >= 0.98 on '{}' -> lfu_count++ | Q=\"{}\"",
-                        String.format(Locale.US, "%.4f", match.similarity()), match.key(), prop.standaloneQuery());
+                log.info("[LIBRARIAN][DEDUP-LFU] cos={} >= {} on '{}' -> lfu_count++ | Q=\"{}\"",
+                        String.format(Locale.US, "%.4f", match.similarity()), exactDedupThreshold, match.key(), prop.standaloneQuery());
 
-            } else if (match != null && match.similarity() >= MERGE_THRESHOLD) {
+            } else if (match != null && match.similarity() >= mergeThreshold) {
                 // Tier 2 (0.95 - 0.98): Merge extra details if present + LFU increment
                 String mergedResponse = mergeResponses(
                         prop.standaloneQuery(),
@@ -231,7 +236,7 @@ public class AsyncLibrarianWorker {
         );
     }
 
-    private NearDuplicate findNearestMatch(float[] vector) {
+    private NearDuplicate findNearestMatch(float[] vector, double mergeThreshold) {
         Query query = new Query("*=>[KNN 1 @query_vector $BLOB AS vector_distance]")
                 .addParam("BLOB", HybridSearchService.floatArrayToLittleEndianBytes(vector))
                 .returnFields("vector_distance", "cached_response")
@@ -250,7 +255,7 @@ public class AsyncLibrarianWorker {
                 return null;
             }
             double cosineSimilarity = Math.max(0.0, 1.0 - Double.parseDouble(distStr));
-            if (cosineSimilarity >= MERGE_THRESHOLD) {
+            if (cosineSimilarity >= mergeThreshold) {
                 return new NearDuplicate(nearest.getId(), nearest.getString("cached_response"), cosineSimilarity);
             }
             return null;

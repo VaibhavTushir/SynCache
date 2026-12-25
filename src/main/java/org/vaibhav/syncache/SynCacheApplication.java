@@ -1,12 +1,12 @@
 package org.vaibhav.syncache;
 
-import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.context.annotation.Bean;
-import org.vaibhav.syncache.llm.OllamaClient;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.vaibhav.syncache.config.SynCacheProperties;
 
 @SpringBootApplication
+@EnableConfigurationProperties(SynCacheProperties.class)
 public class SynCacheApplication {
 
     public static void main(String[] args) {
