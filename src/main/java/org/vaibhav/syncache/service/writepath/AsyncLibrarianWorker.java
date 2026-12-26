@@ -219,7 +219,7 @@ public class AsyncLibrarianWorker {
                 Break the Question and Answer into 1 to 4 concise, self-contained atomic facts.
                 Each fact must have:
                 - "standalone_query": a clear, self-contained question with no ambiguous pronouns.
-                - "cached_response": a short, strictly factual answer to that question.
+                - "cached_response": a concise, complete, self-contained factual sentence answering that question (never a bare number, year, or single-word fragment).
                 Respond ONLY with valid JSON matching this exact schema:
                 {"propositions": [{"standalone_query": "...", "cached_response": "..."}]}
                 """;

@@ -29,7 +29,9 @@ public class EdgeSynthesizerService {
                 : String.join("\n", history);
 
         String factsBlock = retrievedFacts.stream()
-                .map(hit -> "- " + hit.cachedResponse())
+                .map(hit -> (hit.standaloneQuery() != null && !hit.standaloneQuery().isBlank())
+                        ? "- Q: " + hit.standaloneQuery().trim() + " | A: " + hit.cachedResponse()
+                        : "- " + hit.cachedResponse())
                 .collect(Collectors.joining("\n"));
 
         String systemPrompt = """

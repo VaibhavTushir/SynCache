@@ -1,5 +1,7 @@
 package org.vaibhav.syncache.service.readpath;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.vaibhav.syncache.config.SynCacheProperties;
@@ -12,6 +14,8 @@ import java.util.stream.Collectors;
 
 @Service
 public class SemanticEntropyRouter {
+
+    private static final Logger log = LoggerFactory.getLogger(SemanticEntropyRouter.class);
 
     private final LlmClient edgeLlmClient;
     private final String evaluatorModel;
@@ -37,7 +41,7 @@ public class SemanticEntropyRouter {
                 : String.join("\n", history);
 
         String factsBlock = retrievedFacts.stream()
-                .map(hit -> "- " + hit.cachedResponse())
+                .map(SemanticEntropyRouter::formatFact)
                 .collect(Collectors.joining("\n"));
 
         String systemPrompt = """
@@ -65,7 +69,16 @@ public class SemanticEntropyRouter {
         );
 
         String rawToken = edgeLlmClient.generate(request);
-        return parseSingleDigit(rawToken);
+        int score = parseSingleDigit(rawToken);
+        log.info("[ROUTER] rawToken=\"{}\" -> score={}", rawToken, score);
+        return score;
+    }
+
+    static String formatFact(SearchHit hit) {
+        if (hit.standaloneQuery() != null && !hit.standaloneQuery().isBlank()) {
+            return "- Q: " + hit.standaloneQuery().trim() + " | A: " + hit.cachedResponse();
+        }
+        return "- " + hit.cachedResponse();
     }
 
     private int parseSingleDigit(String token) {
