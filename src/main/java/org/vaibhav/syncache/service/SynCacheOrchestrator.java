@@ -134,6 +134,7 @@ public class SynCacheOrchestrator {
         if (maxCosineSim > directHitThreshold && bestCosineHit != null) {
             routeTaken = "EXACT_HIT";
             finalAnswer = bestCosineHit.cachedResponse();
+            librarianWorker.incrementLfuAsync(List.of(bestCosineHit.id()));
             log.info("[STEP 5][ROUTE] maxCosineSim ({}) > {} -> DIRECT SERVE from key {}",
                     String.format(Locale.US, "%.4f", maxCosineSim), directHitThreshold, bestCosineHit.id());
 
@@ -146,6 +147,7 @@ public class SynCacheOrchestrator {
 
             if (routerScore >= sufficiencyPassScore) {
                 routeTaken = "EDGE_SYNTH";
+                librarianWorker.incrementLfuAsync(hits.stream().map(SearchHit::id).toList());
                 long t5 = System.nanoTime();
                 finalAnswer = edgeSynthesizerService.synthesize(rawPrompt, recentHistory, hits);
                 long synthMs = elapsedMs(t5);

@@ -8,6 +8,7 @@ import redis.clients.jedis.JedisPooled;
 import redis.clients.jedis.exceptions.JedisDataException;
 import redis.clients.jedis.search.FTCreateParams;
 import redis.clients.jedis.search.IndexDataType;
+import redis.clients.jedis.search.schemafields.NumericField;
 import redis.clients.jedis.search.schemafields.SchemaField;
 import redis.clients.jedis.search.schemafields.TextField;
 import redis.clients.jedis.search.schemafields.VectorField;
@@ -61,13 +62,17 @@ public class RedisSchemaService {
                 .as("query_vector")
                 .build();
 
-        // 3. Use FTCreateParams (Replaces IndexOptions and IndexDefinition in Jedis 5)
+        // 3. Define sortable numeric fields for LFU eviction and recency sorting
+        SchemaField lfuCount = NumericField.of("$.lfu_count").as("lfu_count").sortable();
+        SchemaField createdAt = NumericField.of("$.created_at").as("created_at").sortable();
+
+        // 4. Use FTCreateParams (Replaces IndexOptions and IndexDefinition in Jedis 5)
         FTCreateParams params = FTCreateParams.createParams()
                 .on(IndexDataType.JSON)
                 .addPrefix(CACHE_PREFIX);
 
-        // 4. ftCreate now perfectly accepts the params and the varargs
-        jedis.ftCreate(CACHE_INDEX, params, standaloneQuery, cachedResponse, queryVector);
+        // 5. ftCreate now perfectly accepts the params and the varargs
+        jedis.ftCreate(CACHE_INDEX, params, standaloneQuery, cachedResponse, queryVector, lfuCount, createdAt);
 
         log.info("Successfully created Semantic Cache Index!");
     }

@@ -74,6 +74,32 @@ public class AsyncLibrarianWorker {
         log.info("[LIBRARIAN][ENQUEUE] Pushed task to '{}' for query: \"{}\"", QUEUE_KEY, standaloneQuery);
     }
 
+    /**
+     * Non-blocking read-path LFU increment executed on a Java 21 virtual thread.
+     */
+    public void incrementLfuAsync(List<String> cacheKeys) {
+        if (cacheKeys == null || cacheKeys.isEmpty()) {
+            return;
+        }
+        List<String> keys = List.copyOf(cacheKeys);
+        Thread.ofVirtual()
+                .name("syncache-lfu-inc")
+                .start(() -> incrementLfu(keys));
+    }
+
+    void incrementLfu(List<String> cacheKeys) {
+        for (String key : cacheKeys) {
+            if (key == null || key.isBlank()) {
+                continue;
+            }
+            try {
+                jedis.jsonNumIncrBy(key, new Path2("$.lfu_count"), 1);
+            } catch (Exception e) {
+                log.warn("[LIBRARIAN][LFU-INC] Failed to increment lfu_count on '{}': {}", key, e.getMessage());
+            }
+        }
+    }
+
     @PostConstruct
     public void startWorker() {
         running.set(true);
@@ -119,7 +145,7 @@ public class AsyncLibrarianWorker {
         }
     }
 
-    private void processTask(LibrarianTask task) {
+    void processTask(LibrarianTask task) {
         long startNs = System.nanoTime();
         log.info("[LIBRARIAN][START] Distilling Oracle response for: \"{}\"", task.standaloneQuery());
 
@@ -192,9 +218,49 @@ public class AsyncLibrarianWorker {
             }
         }
 
+        if (inserted > 0) {
+            evictLfuIfNeeded();
+        }
+
         long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
         log.info("[LIBRARIAN][DONE] Completed in {} ms (inserted={}, merged={}, deduped={})",
                 elapsedMs, inserted, merged, deduped);
+    }
+
+    int evictLfuIfNeeded() {
+        long maxEntries = properties.getCache().getMaxEntries();
+        if (maxEntries <= 0) {
+            return 0;
+        }
+        try {
+            SearchResult countResult = jedis.ftSearch(
+                    RedisSchemaService.CACHE_INDEX,
+                    new Query("*").limit(0, 0).dialect(2)
+            );
+            long total = countResult.getTotalResults();
+            if (total <= maxEntries) {
+                return 0;
+            }
+            int toEvict = (int) Math.min(total - maxEntries, 100);
+            Query evictQuery = new Query("*")
+                    .setSortBy("lfu_count", true)
+                    .returnFields("lfu_count")
+                    .limit(0, toEvict)
+                    .dialect(2);
+            SearchResult lowest = jedis.ftSearch(RedisSchemaService.CACHE_INDEX, evictQuery);
+            String[] keys = lowest.getDocuments().stream()
+                    .map(Document::getId)
+                    .toArray(String[]::new);
+            if (keys.length > 0) {
+                jedis.del(keys);
+                log.info("[LIBRARIAN][EVICT-LFU] Evicted {} lowest-LFU cache entry(ies) (total={}, max={})",
+                        keys.length, total, maxEntries);
+            }
+            return keys.length;
+        } catch (Exception e) {
+            log.warn("[LIBRARIAN][EVICT-LFU] LFU eviction check failed: {}", e.getMessage());
+            return 0;
+        }
     }
 
     private List<ExtractedProposition> distillPropositions(LibrarianTask task) {
